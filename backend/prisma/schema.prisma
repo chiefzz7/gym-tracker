@@ -1,0 +1,274 @@
+// ============================================================================
+// Gym Tracker — Prisma Schema
+// ============================================================================
+// Visão geral dos relacionamentos:
+//
+//   User 1───N WorkoutSheet 1───N WorkoutDay 1───N WorkoutExercise N───1 Exercise
+//   MuscleGroup 1──N Exercise               (grupo muscular principal)
+//   MuscleGroup N──N Exercise               (músculos secundários)
+//   User 1───N TrainingHistory 1───N TrainingHistoryExercise 1───N SetLog
+//
+// Decisões de modelagem importantes:
+// - WorkoutSheet tem `isSystem`: fichas prontas (isSystem = true, userId = null)
+//   convivem na mesma tabela que fichas de usuário. Isso evita duplicar
+//   estrutura (WorkoutDay/WorkoutExercise) para "treinos prontos" vs "treinos
+//   do usuário" — é a mesma entidade, só muda o dono.
+// - `originSheetId` guarda de qual ficha uma cópia se originou (ex: usuário
+//   copiou "Push Pull Legs" pronto para editar) — permite rastrear a origem
+//   sem impedir edição independente da cópia.
+// - Músculos secundários são N:N (`ExerciseSecondaryMuscle`) porque um
+//   exercício pode ativar vários grupos secundários (ex: supino ativa peito
+//   como principal, tríceps e ombro como secundários).
+// - Séries/reps/carga ficam em WorkoutExercise (planejamento) e são
+//   registradas de fato em SetLog (execução real), permitindo comparar
+//   planejado x executado ao longo do tempo.
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum Objective {
+  HIPERTROFIA
+  EMAGRECIMENTO
+  FORCA
+  RESISTENCIA
+}
+
+enum Level {
+  INICIANTE
+  INTERMEDIARIO
+  AVANCADO
+}
+
+enum Weekday {
+  SEGUNDA
+  TERCA
+  QUARTA
+  QUINTA
+  SEXTA
+  SABADO
+  DOMINGO
+}
+
+// ---------------------------------------------------------------------------
+// Usuário
+// ---------------------------------------------------------------------------
+
+model User {
+  id        String   @id @default(uuid())
+  name      String
+  email     String   @unique
+  password  String // hash bcrypt, nunca texto puro
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workoutSheets    WorkoutSheet[]
+  trainingHistory  TrainingHistory[]
+  passwordResets   PasswordResetToken[]
+
+  @@map("users")
+}
+
+// Tokens de recuperação de senha (fluxo de "esqueci minha senha").
+// Em produção, o token seria enviado por e-mail; aqui o endpoint retorna
+// o link pronto (ver AUTH_README) para não depender de um provedor de e-mail.
+model PasswordResetToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@map("password_reset_tokens")
+}
+
+// ---------------------------------------------------------------------------
+// Grupos musculares e exercícios
+// ---------------------------------------------------------------------------
+
+model MuscleGroup {
+  id   String @id @default(uuid())
+  name String @unique // ex: "Peito", "Costas", "Quadríceps"
+  slug String @unique // ex: "peito", "costas"
+
+  primaryExercises   Exercise[]                @relation("PrimaryMuscleGroup")
+  secondaryExercises ExerciseSecondaryMuscle[]
+
+  @@map("muscle_groups")
+}
+
+model Exercise {
+  id          String  @id @default(uuid())
+  name        String
+  description String  @db.Text
+  howTo       String  @db.Text // "como executar" — passo a passo
+  imageUrl    String? // preparado para receber mídia no futuro
+  videoUrl    String? // preparado para receber mídia no futuro
+
+  primaryMuscleGroupId String
+  primaryMuscleGroup   MuscleGroup @relation("PrimaryMuscleGroup", fields: [primaryMuscleGroupId], references: [id])
+
+  secondaryMuscles  ExerciseSecondaryMuscle[]
+  workoutExercises  WorkoutExercise[]
+  historyExercises  TrainingHistoryExercise[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([primaryMuscleGroupId])
+  @@map("exercises")
+}
+
+// Tabela de junção explícita N:N entre Exercise e MuscleGroup (secundários).
+model ExerciseSecondaryMuscle {
+  exerciseId    String
+  exercise      Exercise    @relation(fields: [exerciseId], references: [id], onDelete: Cascade)
+  muscleGroupId String
+  muscleGroup   MuscleGroup @relation(fields: [muscleGroupId], references: [id], onDelete: Cascade)
+
+  @@id([exerciseId, muscleGroupId])
+  @@map("exercise_secondary_muscles")
+}
+
+// ---------------------------------------------------------------------------
+// Fichas de treino
+// ---------------------------------------------------------------------------
+
+model WorkoutSheet {
+  id        String    @id @default(uuid())
+  name      String
+  objective Objective
+  level     Level
+
+  // Fichas do sistema (treinos prontos) têm isSystem = true e userId = null.
+  // Fichas de usuário têm isSystem = false e userId preenchido.
+  isSystem Boolean @default(false)
+  userId   String?
+  user     User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Se esta ficha foi copiada a partir de um treino pronto, guarda a origem.
+  originSheetId String?
+  originSheet   WorkoutSheet?  @relation("SheetCopy", fields: [originSheetId], references: [id])
+  copies        WorkoutSheet[] @relation("SheetCopy")
+
+  days            WorkoutDay[]
+  trainingHistory TrainingHistory[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@map("workout_sheets")
+}
+
+model WorkoutDay {
+  id             String  @id @default(uuid())
+  workoutSheetId String
+  workoutSheet   WorkoutSheet @relation(fields: [workoutSheetId], references: [id], onDelete: Cascade)
+
+  weekday Weekday // dia da semana
+  label   String // ex: "Peito + Tríceps"
+  order   Int     @default(0) // ordem de exibição dentro da ficha
+
+  exercises        WorkoutExercise[]
+  trainingHistory  TrainingHistory[]
+
+  @@index([workoutSheetId])
+  @@map("workout_days")
+}
+
+model WorkoutExercise {
+  id           String     @id @default(uuid())
+  workoutDayId String
+  workoutDay   WorkoutDay @relation(fields: [workoutDayId], references: [id], onDelete: Cascade)
+
+  exerciseId String
+  exercise   Exercise @relation(fields: [exerciseId], references: [id])
+
+  order        Int     @default(0)
+  sets         Int // séries
+  repsMin      Int // faixa de repetições (ex: 8-12 -> repsMin=8, repsMax=12)
+  repsMax      Int
+  restSeconds  Int // tempo de descanso em segundos
+  loadKg       Float? // carga sugerida em kg (opcional)
+  notes        String? @db.Text // observações
+
+  historyEntries TrainingHistoryExercise[]
+
+  @@index([workoutDayId])
+  @@index([exerciseId])
+  @@map("workout_exercises")
+}
+
+// ---------------------------------------------------------------------------
+// Histórico de treinos realizados
+// ---------------------------------------------------------------------------
+
+model TrainingHistory {
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  workoutSheetId String?
+  workoutSheet   WorkoutSheet? @relation(fields: [workoutSheetId], references: [id], onDelete: SetNull)
+
+  workoutDayId String?
+  workoutDay   WorkoutDay? @relation(fields: [workoutDayId], references: [id], onDelete: SetNull)
+
+  performedAt DateTime @default(now())
+  notes       String?  @db.Text
+
+  exercises TrainingHistoryExercise[]
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("training_history")
+}
+
+model TrainingHistoryExercise {
+  id                String          @id @default(uuid())
+  trainingHistoryId String
+  trainingHistory   TrainingHistory @relation(fields: [trainingHistoryId], references: [id], onDelete: Cascade)
+
+  exerciseId String
+  exercise   Exercise @relation(fields: [exerciseId], references: [id])
+
+  // referência opcional ao item planejado da ficha, para comparar planejado x executado
+  workoutExerciseId String?
+  workoutExercise   WorkoutExercise? @relation(fields: [workoutExerciseId], references: [id], onDelete: SetNull)
+
+  notes String? @db.Text
+
+  sets SetLog[]
+
+  @@index([trainingHistoryId])
+  @@map("training_history_exercises")
+}
+
+// Registro individual de cada série executada — permite gráficos de evolução
+// de carga/repetições por exercício ao longo do tempo.
+model SetLog {
+  id                         String                   @id @default(uuid())
+  trainingHistoryExerciseId String
+  trainingHistoryExercise   TrainingHistoryExercise @relation(fields: [trainingHistoryExerciseId], references: [id], onDelete: Cascade)
+
+  setNumber Int
+  reps      Int
+  loadKg    Float
+
+  @@index([trainingHistoryExerciseId])
+  @@map("set_logs")
+}

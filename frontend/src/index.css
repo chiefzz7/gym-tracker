@@ -1,0 +1,29 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    @apply scroll-smooth;
+  }
+  body {
+    @apply antialiased;
+  }
+  h1, h2, h3, h4 {
+    @apply font-display uppercase tracking-wide;
+  }
+  ::selection {
+    @apply bg-ember-500/30 text-graphite-100;
+  }
+  /* foco visível para acessibilidade de teclado */
+  :focus-visible {
+    outline: 2px solid theme("colors.ember.400");
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .surface {
+    @apply bg-graphite-900 border border-graphite-700 rounded-sheet shadow-card;
+  }
+}
